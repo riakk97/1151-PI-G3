@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from collections import Counter
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -17,18 +19,226 @@ RAW_DIR = ROOT / "data" / "raw"
 ALIGNED_DIR = ROOT / "data" / "aligned"
 OUT_JSON = ROOT / "docs" / "corpus.json"
 OUT_PARQUET = ROOT / "data" / "processed" / "corpus.parquet"
+SOURCES_MD = ROOT / "SOURCES.md"
 
 REQUIRED_COLUMNS = ["en", "zh", "doc_id", "source_org", "doc_type", "date", "url", "cosdist"]
+SUMMARY_START = "<!-- AUTO_SUMMARY_START -->"
+SUMMARY_END = "<!-- AUTO_SUMMARY_END -->"
+
+
+def _is_separator_row(cells: list[str]) -> bool:
+    return all(bool(c) and all(ch in "-:" for ch in c) for c in cells)
+
+
+def _format_row(cells: list[str]) -> str:
+    return "| " + " | ".join(cells) + " |"
+
+
+def update_sources_md(
+    raw_counts_by_path: dict[str, int],
+    raw_org_by_path: dict[str, str],
+    raw_bilingual_by_path: dict[str, bool],
+    sent_counts_by_path: Counter[str],
+    raw_counts_by_org: Counter[str],
+    sent_counts_by_org: Counter[str],
+) -> None:
+    """Sync status, doc counts, sentence counts, and dates into SOURCES.md."""
+    if not SOURCES_MD.exists():
+        print(f"Note: {SOURCES_MD} not found; skipping progress tracker sync.")
+        return
+
+    today_str = date.today().isoformat()
+    text = SOURCES_MD.read_text(encoding="utf-8")
+    lines = text.splitlines()
+
+    matched_paths: set[str] = set()
+    matched_orgs_via_path: set[str] = set()
+    # First pass: collect raw_paths already mapped to orgs so blank-path fallback won't steal them
+    for line in lines:
+        stripped = line.strip()
+        if not (stripped.startswith("|") and stripped.endswith("|")):
+            continue
+        cells = [c.strip() for c in stripped.strip("|").split("|")]
+        if len(cells) != 10 or "機構代碼" in cells[1] or _is_separator_row(cells):
+            continue
+        raw_path = cells[7].strip("` ").strip()
+        if raw_path in raw_counts_by_path:
+            matched_orgs_via_path.add(raw_org_by_path.get(raw_path, cells[1].strip("` ").strip()))
+
+    updated_lines: list[str] = []
+    done_sources = 0
+    total_sources = 0
+    track_a_end_idx: int | None = None
+    track_b_end_idx: int | None = None
+    current_section = ""
+
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("## "):
+            if "軌道 A" in stripped:
+                current_section = "A"
+            elif "軌道 B" in stripped:
+                current_section = "B"
+            else:
+                current_section = ""
+
+        if stripped.startswith("|") and stripped.endswith("|"):
+            cells = [c.strip() for c in stripped.strip("|").split("|")]
+            if len(cells) == 10 and "機構代碼" not in cells[1] and not _is_separator_row(cells):
+                total_sources += 1
+                org_code = cells[1].strip("` ").strip()
+                raw_path = cells[7].strip("` ").strip()
+
+                docs_n: int | None = None
+                sents_n: int | None = None
+
+                if raw_path in raw_counts_by_path:
+                    matched_paths.add(raw_path)
+                    docs_n = raw_counts_by_path[raw_path]
+                    sents_n = sent_counts_by_path.get(raw_path, 0)
+                elif raw_path.endswith(".json"):
+                    # Pending raw file not on disk yet: preserve status/notes/owner untouched
+                    pass
+                elif org_code in raw_counts_by_org and org_code not in matched_orgs_via_path:
+                    docs_n = raw_counts_by_org[org_code]
+                    sents_n = sent_counts_by_org.get(org_code, 0)
+
+                if docs_n is not None and sents_n is not None:
+                    new_status = (
+                        "✅ 已完成"
+                        if (docs_n > 0 and sents_n > 0)
+                        else ("🔄 已爬取待對齊" if docs_n > 0 else "⬜ 待爬取")
+                    )
+                    new_docs = str(docs_n)
+                    new_sents = str(sents_n)
+                    old_status, old_docs, old_sents, old_date = cells[3], cells[5], cells[6], cells[8]
+                    new_date = (
+                        today_str
+                        if ((old_status, old_docs, old_sents) != (new_status, new_docs, new_sents) or old_date in ("", "—", "-"))
+                        else old_date
+                    )
+                    cells[3] = new_status
+                    cells[5] = new_docs
+                    cells[6] = new_sents
+                    cells[8] = new_date
+                    line = _format_row(cells)
+
+                if cells[3].startswith("✅"):
+                    done_sources += 1
+
+                updated_lines.append(line)
+                if current_section == "A":
+                    track_a_end_idx = len(updated_lines)
+                elif current_section == "B":
+                    track_b_end_idx = len(updated_lines)
+                continue
+            elif len(cells) == 10:
+                updated_lines.append(line)
+                if current_section == "A":
+                    track_a_end_idx = len(updated_lines)
+                elif current_section == "B":
+                    track_b_end_idx = len(updated_lines)
+                continue
+
+        updated_lines.append(line)
+
+    # Append any newly discovered data/raw/*.json not already listed in SOURCES.md
+    unmatched_paths = [p for p in sorted(raw_counts_by_path) if p not in matched_paths]
+    extra_a: list[str] = []
+    extra_b: list[str] = []
+    for raw_path in unmatched_paths:
+        org_code = raw_org_by_path[raw_path]
+        docs_n = raw_counts_by_path[raw_path]
+        sents_n = sent_counts_by_path.get(raw_path, 0)
+        is_bilingual = raw_bilingual_by_path.get(raw_path, False)
+        status = (
+            "✅ 已完成"
+            if (docs_n > 0 and sents_n > 0)
+            else ("🔄 已爬取待對齊" if docs_n > 0 else "⬜ 待爬取")
+        )
+        total_sources += 1
+        if status.startswith("✅"):
+            done_sources += 1
+        track_label = "軌道 A" if is_bilingual else "軌道 B"
+        new_row = _format_row(
+            [
+                track_label,
+                f"`{org_code}`",
+                org_code,
+                status,
+                "待認領",
+                str(docs_n),
+                str(sents_n),
+                f"`{raw_path}`",
+                today_str,
+                "自動偵測新增原始檔",
+            ]
+        )
+        if is_bilingual:
+            extra_a.append(new_row)
+        else:
+            extra_b.append(new_row)
+
+    # Insert from bottom-most index first so earlier indices stay valid
+    inserts: list[tuple[int, list[str]]] = []
+    if extra_a and track_a_end_idx is not None:
+        inserts.append((track_a_end_idx, extra_a))
+    if extra_b and track_b_end_idx is not None:
+        inserts.append((track_b_end_idx, extra_b))
+    for idx, rows_to_add in sorted(inserts, key=lambda x: x[0], reverse=True):
+        updated_lines[idx:idx] = rows_to_add
+
+    new_text = "\n".join(updated_lines) + ("\n" if text.endswith("\n") else "")
+    total_docs = sum(raw_counts_by_path.values())
+    total_sents = sum(sent_counts_by_org.values())
+    summary_line = (
+        f"> **總進度摘要**：已完成 {done_sources} / {total_sources} 項來源｜"
+        f"累計 {total_docs} 篇、{total_sents} 句｜最後自動更新：{today_str}"
+    )
+    summary_pattern = re.compile(
+        re.escape(SUMMARY_START) + r".*?" + re.escape(SUMMARY_END),
+        re.DOTALL,
+    )
+    if summary_pattern.search(new_text):
+        new_text = summary_pattern.sub(
+            f"{SUMMARY_START}\n{summary_line}\n{SUMMARY_END}",
+            new_text,
+            count=1,
+        )
+
+    SOURCES_MD.write_text(new_text, encoding="utf-8")
+    print(
+        f"Synced {SOURCES_MD.name}: {done_sources}/{total_sources} completed, "
+        f"{total_docs} raw docs, {total_sents} sentences (new_added={len(unmatched_paths)})"
+    )
 
 
 def main() -> None:
     t0 = time.time()
 
     raw_docs: dict[str, dict[str, Any]] = {}
+    raw_counts_by_path: dict[str, int] = {}
+    raw_org_by_path: dict[str, str] = {}
+    raw_bilingual_by_path: dict[str, bool] = {}
+    doc_id_to_raw_path: dict[str, str] = {}
+    raw_counts_by_org: Counter[str] = Counter()
+
     for raw_file in sorted(RAW_DIR.glob("*.json")):
+        rel_path = f"data/raw/{raw_file.name}"
         items = json.loads(raw_file.read_text(encoding="utf-8"))
+        raw_counts_by_path[rel_path] = len(items)
+        raw_org_by_path[rel_path] = (
+            str(items[0].get("source_org") or raw_file.stem).strip() if items else raw_file.stem
+        )
+        raw_bilingual_by_path[rel_path] = any(
+            bool(str(doc.get("text_zh") or "").strip()) for doc in items
+        )
         for doc in items:
-            raw_docs[doc["doc_id"]] = doc
+            doc_id = str(doc.get("doc_id") or "").strip()
+            source_org = str(doc.get("source_org") or raw_file.stem).strip()
+            raw_docs[doc_id] = doc
+            doc_id_to_raw_path[doc_id] = rel_path
+            raw_counts_by_org[source_org] += 1
 
     merged_rows: list[dict[str, Any]] = []
     aligned_files = sorted(ALIGNED_DIR.glob("*.aligned.json"))
@@ -86,8 +296,23 @@ def main() -> None:
     assert df_pl.height == len(merged_rows) == tbl_pa.num_rows
 
     org_counts = Counter(r["source_org"] for r in merged_rows)
+    sent_counts_by_path: Counter[str] = Counter()
+    for r in merged_rows:
+        rp = doc_id_to_raw_path.get(r["doc_id"])
+        if rp:
+            sent_counts_by_path[rp] += 1
+
+    update_sources_md(
+        raw_counts_by_path=raw_counts_by_path,
+        raw_org_by_path=raw_org_by_path,
+        raw_bilingual_by_path=raw_bilingual_by_path,
+        sent_counts_by_path=sent_counts_by_path,
+        raw_counts_by_org=raw_counts_by_org,
+        sent_counts_by_org=org_counts,
+    )
+
     elapsed = time.time() - t0
-    print(f"Raw documents indexed: {len(raw_docs)} across {len(list(RAW_DIR.glob('*.json')))} files")
+    print(f"Raw documents indexed: {len(raw_docs)} across {len(raw_counts_by_path)} files")
     print(f"Merged sentences: {len(merged_rows)} -> {dict(org_counts)}")
     print(f"Wrote {OUT_JSON} ({OUT_JSON.stat().st_size / 1024:.1f} KB)")
     print(f"Wrote {OUT_PARQUET} ({OUT_PARQUET.stat().st_size / 1024:.1f} KB), schema={df_pl.schema}")

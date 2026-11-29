@@ -31,17 +31,16 @@
 
 為避免兩位組員同時開發爬蟲造成檔案互相覆蓋或 Git 衝突，請遵守以下介面契約：
 
-1. **以機構與檔案獨立切分任務**：
-   - 每位組員各自負責指定來源，產出獨立腳本與原始檔，**不互相修改對方檔案**：
-     - 總統府：`source_org = "TW-OP"` → `data/raw/TW-OP.json`
-     - 國防部 QDR：`source_org = "TW-MND"` → `data/raw/TW-MND.json`
-     - NATO Article 3 專頁：`source_org = "NATO"` → `data/raw/NATO-ART3.json`（避免覆蓋既有 `data/raw/NATO.json`）
-     - 美印太司令部／美國國防部：`source_org = "US-INDOPACOM"` → `data/raw/US-INDOPACOM.json`
+1. **以機構與檔案獨立切分任務（限縮為新聞稿 `press_release`）**：
+   - 依小組共識，**除已收錄之 NATO 2026 Baseline Requirements（`policy_doc`）外，其餘第一層機構一律限縮為官方新聞稿（`press_release`），各抓最新 50 篇**，每位組員各自負責指定來源、產出獨立腳本與原始檔，**不互相修改對方檔案**：
+     - 總統府新聞稿：`source_org = "TW-OP"` → `data/raw/TW-OP.json`
+     - 國防部新聞稿：`source_org = "TW-MND"` → `data/raw/TW-MND.json`
+     - 美印太司令部／美國國防部新聞稿：`source_org = "US-INDOPACOM"` → `data/raw/US-INDOPACOM.json`
 2. **鎖定文章層級 9 欄統一 Schema（`data/raw/<檔名>.json`）**：
    - JSON Array，每篇文章必須包含以下 9 個欄位：
-     - `doc_id`：`<SOURCE_ORG>_<PR|POL|TEST>_YYYYMMDD_NNN`（如 `TW-OP_PR_20261125_001`、`NATO_POL_20260915_001`、`US-INDOPACOM_TEST_20261010_001`）
-     - `source_org`：機構代碼（如 `TW-OP`、`TW-MND`、`NATO`、`US-INDOPACOM`）
-     - `doc_type`：`press_release`（新聞稿、`PR`）、`policy_doc`（政策文件、`POL`）或 `testimony`（聽證會聲明、`TEST`）
+     - `doc_id`：`<SOURCE_ORG>_PR_YYYYMMDD_NNN`（如 `TW-OP_PR_20261125_001`、`US-INDOPACOM_PR_20261010_001`；僅既有 NATO 2026 Baseline Requirements 例外為 `NATO_POL_...`）
+     - `source_org`：機構代碼（如 `TW-OP`、`TW-MND`、`US-INDOPACOM`）
+     - `doc_type`：新爬取來源一律填 `press_release`（新聞稿；僅既有 NATO 2026 Baseline Requirements 為 `policy_doc`）
      - `date`：統一西元 `YYYY-MM-DD`（民國年須自動加 1911 換算）
      - `url`：原文網址（`http://` 或 `https://` 開頭）
      - `title_en`：英文標題
@@ -66,10 +65,10 @@
 ````text
 請幫我從以下指定官方來源爬取語料，輸出成符合小組雙軌語料庫固定規格的 JSON 檔，以利後續併入總庫。
 
-【目標機構與專區名稱】：【填入機構與專區，例如：總統府全社會防衛韌性委員會／國防部四年期國防總檢討 QDR／NATO Article 3 專頁／美國印太司令部新聞稿】
+【目標機構與專區名稱】：【填入機構與新聞稿專區，例如：總統府新聞稿／國防部新聞稿／美國印太司令部新聞稿】
 【目標網址】：【填入入口頁網址；若軌道 A 中英文分屬不同列表頁，請同時貼上中文與英文列表網址】
 【軌道類型】：【填入：軌道 A（台灣官方中英平行） 或 軌道 B（西方盟友英文單語參照）】
-【機構代碼與輸出檔名】：【填入 source_org 與檔名，例如：source_org = TW-OP，輸出 data/raw/TW-OP.json（若為 NATO Article 3 專頁，請設 source_org = NATO、輸出 data/raw/NATO-ART3.json）】
+【機構代碼與輸出檔名】：【填入 source_org 與檔名，例如：source_org = TW-OP，輸出 data/raw/TW-OP.json（或 TW-MND / US-INDOPACOM）】
 
 【工作規則（兩階段執行）】
 1. 步驟一（先分析、不開爬）：請先分析目標網站的 HTML 結構（列表分頁、正文容器、雜訊元素）。
@@ -81,11 +80,11 @@
 
 【輸出檔案與統一 9 欄 Schema】
 - 檔名：data/raw/<檔名>.json（UTF-8、`ensure_ascii=False, indent=2` 的 JSON Array）
-- 抓取數量：新聞稿列表抓取最新 50 篇（若該頁面為特定專區或政策文件則全抓）
+- 收錄範圍與抓取數量：僅限官方新聞稿（press_release），抓取列表最新 50 篇（不抓取演說全文、政策白皮書、QDR 或聽證會文件）
 - 每篇文章物件必須嚴格包含以下 9 個欄位：
-  - doc_id：唯一編碼，格式 `<SOURCE_ORG>_<PR|POL|TEST>_YYYYMMDD_NNN`（例如 `TW-OP_PR_20261125_001`、`NATO_POL_20260915_001`）
-  - source_org：機構代碼（如 `TW-OP` / `TW-MND` / `NATO` / `US-INDOPACOM`）
-  - doc_type：`press_release`（新聞稿）或 `policy_doc`（政策文件）或 `testimony`（聽證會聲明）
+  - doc_id：唯一編碼，格式 `<SOURCE_ORG>_PR_YYYYMMDD_NNN`（例如 `TW-OP_PR_20261125_001`、`US-INDOPACOM_PR_20261010_001`）
+  - source_org：機構代碼（如 `TW-OP` / `TW-MND` / `US-INDOPACOM`）
+  - doc_type：固定填 `press_release`（新聞稿）
   - date：嚴格統一西元格式 `YYYY-MM-DD`（若網頁為民國年，須自動加 1911 換算）
   - url：完整原文網址（須以 `http://` 或 `https://` 開頭）
   - title_en：英文標題

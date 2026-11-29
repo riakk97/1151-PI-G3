@@ -77,3 +77,10 @@ df = pl.read_parquet("data/processed/corpus.parquet")
 print(df.shape)
 print(df.filter(pl.col("en").str.contains("(?i)resilience")).head(10))
 ```
+
+---
+
+## 5. 學術用途與版權聲明
+
+- 本語料庫僅供**非營利學術研究、翻譯科技實驗與口譯教學練習**使用，不作為任何商業用途。
+- 收錄文本均採自各國政府機關及國際組織公開發布之官方資料，原文版權與最終解釋權歸原發布機構所有；每筆語料皆附有原文連結（`url`）以資溯源。

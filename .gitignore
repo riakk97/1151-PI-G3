@@ -1,0 +1,12 @@
+# Python virtual environments & caches
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# macOS & Jupyter / logs
+.DS_Store
+.ipynb_checkpoints/
+*.log

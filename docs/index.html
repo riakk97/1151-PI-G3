@@ -1,0 +1,605 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>全社會防衛韌性：戰略術語雙軌語料庫</title>
+  <style>
+    :root {
+      --bg: #f8f6f2;
+      --surface: #ffffff;
+      --surface-alt: #f2eee8;
+      --ink: #1f2428;
+      --muted: #5f666d;
+      --border: #ddd5cb;
+      --accent: #24475e;
+      --accent-soft: #e6eff5;
+      --warn: #8c3b43;
+      --warn-soft: #f9eaec;
+      --mark-bg: #ffe58f;
+      --mark-ink: #1f1b10;
+      --radius: 10px;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans TC", "PingFang TC", sans-serif;
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .container {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 20px 16px 48px;
+    }
+
+    header {
+      margin-bottom: 18px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    h1 {
+      margin: 0 0 6px;
+      font-size: clamp(1.25rem, 2.5vw, 1.65rem);
+      color: var(--accent);
+      letter-spacing: 0.01em;
+    }
+
+    .subtitle {
+      margin: 0;
+      color: var(--muted);
+      font-size: 0.92rem;
+    }
+
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px;
+      margin-bottom: 16px;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03);
+    }
+
+    .search-row {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+
+    .search-input {
+      flex: 1 1 280px;
+      min-width: 0;
+      padding: 11px 14px;
+      font-size: 1rem;
+      border: 1.5px solid var(--border);
+      border-radius: 8px;
+      background: #fff;
+      color: var(--ink);
+      outline: none;
+      transition: border-color 0.15s;
+    }
+
+    .search-input:focus {
+      border-color: var(--accent);
+    }
+
+    .controls-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px 18px;
+      align-items: center;
+      margin-top: 12px;
+      padding-top: 12px;
+      border-top: 1px dashed var(--border);
+      font-size: 0.9rem;
+    }
+
+    .control-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .group-label {
+      font-weight: 600;
+      color: var(--muted);
+      font-size: 0.85rem;
+    }
+
+    label.toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      cursor: pointer;
+      user-select: none;
+    }
+
+    select {
+      padding: 5px 8px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: #fff;
+      color: var(--ink);
+      font-size: 0.88rem;
+    }
+
+    .org-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      cursor: pointer;
+      font-size: 0.85rem;
+      user-select: none;
+    }
+
+    .status-bar {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 12px;
+      font-size: 0.88rem;
+      color: var(--muted);
+    }
+
+    .error-banner {
+      display: none;
+      margin-top: 10px;
+      padding: 8px 12px;
+      border-radius: 6px;
+      background: var(--warn-soft);
+      color: var(--warn);
+      font-size: 0.88rem;
+      border: 1px solid #e7c1c5;
+    }
+
+    .error-banner.visible {
+      display: block;
+    }
+
+    .results-list {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 16px;
+    }
+
+    .card-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 10px;
+      font-size: 0.82rem;
+    }
+
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-weight: 600;
+      font-size: 0.78rem;
+    }
+
+    .badge-org {
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+
+    .badge-type {
+      background: var(--surface-alt);
+      color: var(--muted);
+    }
+
+    .badge-cos {
+      background: #edf5ef;
+      color: #255d38;
+    }
+
+    .badge-cos.warn {
+      background: var(--warn-soft);
+      color: var(--warn);
+    }
+
+    .doc-link {
+      color: var(--accent);
+      font-weight: 600;
+      text-decoration: none;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.8rem;
+    }
+
+    .doc-link:hover {
+      text-decoration: underline;
+    }
+
+    .meta-date {
+      color: var(--muted);
+      margin-left: auto;
+    }
+
+    .bilingual-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 14px;
+    }
+
+    .col-box {
+      min-width: 0;
+      word-break: break-word;
+    }
+
+    .col-label {
+      font-size: 0.74rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+      margin-bottom: 3px;
+    }
+
+    .sent-text {
+      font-size: 0.96rem;
+      line-height: 1.65;
+    }
+
+    .mono-placeholder {
+      color: var(--muted);
+      font-style: italic;
+    }
+
+    mark {
+      background: var(--mark-bg);
+      color: var(--mark-ink);
+      padding: 0 2px;
+      border-radius: 3px;
+    }
+
+    .empty-state {
+      text-align: center;
+      padding: 36px 16px;
+      color: var(--muted);
+      background: var(--surface);
+      border: 1px dashed var(--border);
+      border-radius: var(--radius);
+    }
+
+    @media (max-width: 720px) {
+      .bilingual-grid {
+        grid-template-columns: 1fr;
+        gap: 10px;
+      }
+      .meta-date {
+        margin-left: 0;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>全社會防衛韌性：戰略術語雙軌語料庫</h1>
+      <p class="subtitle">雙語對齊（台灣官方新聞稿）＋ 盟友政策文件單語參照（NATO）｜靜態前端即時檢索</p>
+    </header>
+
+    <section class="panel" aria-label="搜尋控制面板">
+      <div class="search-row">
+        <input
+          id="searchInput"
+          class="search-input"
+          type="search"
+          placeholder="輸入英文或繁體中文關鍵字（例：resilience、供應鏈、deterrence）..."
+          autocomplete="off"
+        />
+      </div>
+
+      <div class="controls-row">
+        <div class="control-group">
+          <span class="group-label">比對選項：</span>
+          <label class="toggle">
+            <input type="checkbox" id="caseSensitive" />
+            <span>區分大小寫</span>
+          </label>
+          <label class="toggle">
+            <input type="checkbox" id="useRegex" />
+            <span>Regex 正則</span>
+          </label>
+        </div>
+
+        <div class="control-group">
+          <span class="group-label">結果上限：</span>
+          <select id="maxResults" aria-label="結果筆數上限">
+            <option value="50">50 筆</option>
+            <option value="100" selected>100 筆</option>
+            <option value="200">200 筆</option>
+            <option value="500">500 筆</option>
+          </select>
+        </div>
+
+        <div class="control-group" id="orgFilters">
+          <span class="group-label">機構來源：</span>
+        </div>
+      </div>
+
+      <div id="regexError" class="error-banner" role="alert"></div>
+    </section>
+
+    <div class="status-bar">
+      <span id="statusText">載入語料庫中...</span>
+      <span id="corpusSummary"></span>
+    </div>
+
+    <main id="results" class="results-list"></main>
+  </div>
+
+  <script>
+    const MONO_PLACEHOLDER = "—（單語參照）";
+
+    function escapeHtml(value) {
+      if (value === null || value === undefined) return "";
+      return String(value)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
+
+    function escapeRegExp(str) {
+      return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    }
+
+    function safeUrl(rawUrl) {
+      if (typeof rawUrl !== "string") return "#";
+      const trimmed = rawUrl.trim();
+      if (/^https?:\/\//i.test(trimmed)) return trimmed;
+      return "#";
+    }
+
+    function buildMatcher(query, caseSensitive, useRegex) {
+      const q = (query || "").trim();
+      if (!q) return { regex: null, error: null };
+      const flags = caseSensitive ? "g" : "gi";
+      try {
+        const pattern = useRegex ? q : escapeRegExp(q);
+        return { regex: new RegExp(pattern, flags), error: null };
+      } catch (err) {
+        return { regex: null, error: "正則表達式語法錯誤：" + err.message };
+      }
+    }
+
+    function matchesRow(row, regex) {
+      if (!regex) return true;
+      const en = typeof row.en === "string" ? row.en : "";
+      const zh = typeof row.zh === "string" ? row.zh : "";
+      regex.lastIndex = 0;
+      if (regex.test(en)) return true;
+      regex.lastIndex = 0;
+      return regex.test(zh);
+    }
+
+    function searchCorpus(rows, options) {
+      const selectedOrgs = options.selectedOrgs || new Set();
+      const maxResults = Math.max(1, Number(options.maxResults) || 100);
+      const { regex, error } = buildMatcher(
+        options.query || "",
+        Boolean(options.caseSensitive),
+        Boolean(options.useRegex)
+      );
+      if (error) {
+        return { totalMatched: 0, items: [], regex: null, error };
+      }
+      const filtered = [];
+      for (let i = 0; i < rows.length; i++) {
+        const row = rows[i];
+        if (selectedOrgs.size > 0 && !selectedOrgs.has(row.source_org)) {
+          continue;
+        }
+        if (matchesRow(row, regex)) {
+          filtered.push(row);
+        }
+      }
+      return {
+        totalMatched: filtered.length,
+        items: filtered.slice(0, maxResults),
+        regex,
+        error: null
+      };
+    }
+
+    function highlightText(rawText, regex) {
+      const text = rawText === null || rawText === undefined ? "" : String(rawText);
+      if (!regex || !text) return escapeHtml(text);
+
+      const re = new RegExp(regex.source, regex.flags.includes("g") ? regex.flags : regex.flags + "g");
+      let out = "";
+      let lastIdx = 0;
+      let match;
+
+      while ((match = re.exec(text)) !== null) {
+        if (match[0].length === 0) {
+          if (re.lastIndex >= text.length) break;
+          re.lastIndex++;
+          continue;
+        }
+        const start = match.index;
+        const end = start + match[0].length;
+        if (start > lastIdx) {
+          out += escapeHtml(text.slice(lastIdx, start));
+        }
+        out += "<mark>" + escapeHtml(text.slice(start, end)) + "</mark>";
+        lastIdx = end;
+      }
+
+      if (lastIdx < text.length) {
+        out += escapeHtml(text.slice(lastIdx));
+      }
+      return out;
+    }
+
+    function renderZhHtml(row, regex) {
+      const zh = typeof row.zh === "string" ? row.zh : "";
+      if (!zh) {
+        return '<span class="mono-placeholder">' + escapeHtml(MONO_PLACEHOLDER) + "</span>";
+      }
+      return highlightText(zh, regex);
+    }
+
+    function renderRowHtml(row, regex) {
+      const hasCos = typeof row.cosdist === "number" && Number.isFinite(row.cosdist);
+      const cosLabel = hasCos ? "cosdist: " + row.cosdist.toFixed(4) : "cosdist: —";
+      const cosClass = hasCos && row.cosdist > 0.35 ? "badge badge-cos warn" : "badge badge-cos";
+      const urlHref = escapeHtml(safeUrl(row.url));
+
+      return (
+        '<article class="card">' +
+          '<div class="card-meta">' +
+            '<span class="badge badge-org">' + escapeHtml(row.source_org) + "</span>" +
+            '<span class="badge badge-type">' + escapeHtml(row.doc_type) + "</span>" +
+            '<span class="' + cosClass + '">' + escapeHtml(cosLabel) + "</span>" +
+            '<a class="doc-link" href="' + urlHref + '" target="_blank" rel="noopener noreferrer">' +
+              escapeHtml(row.doc_id) + " ↗" +
+            "</a>" +
+            '<span class="meta-date">' + escapeHtml(row.date) + "</span>" +
+          "</div>" +
+          '<div class="bilingual-grid">' +
+            '<div class="col-box">' +
+              '<div class="col-label">EN</div>' +
+              '<div class="sent-text">' + highlightText(row.en || "", regex) + "</div>" +
+            "</div>" +
+            '<div class="col-box">' +
+              '<div class="col-label">ZH</div>' +
+              '<div class="sent-text">' + renderZhHtml(row, regex) + "</div>" +
+            "</div>" +
+          "</div>" +
+        "</article>"
+      );
+    }
+
+    (function initApp() {
+      if (typeof document === "undefined") return;
+
+      let corpus = [];
+      const selectedOrgs = new Set();
+
+      const searchInput = document.getElementById("searchInput");
+      const caseSensitiveEl = document.getElementById("caseSensitive");
+      const useRegexEl = document.getElementById("useRegex");
+      const maxResultsEl = document.getElementById("maxResults");
+      const orgFiltersEl = document.getElementById("orgFilters");
+      const regexErrorEl = document.getElementById("regexError");
+      const statusTextEl = document.getElementById("statusText");
+      const corpusSummaryEl = document.getElementById("corpusSummary");
+      const resultsEl = document.getElementById("results");
+
+      function render() {
+        const maxResults = Number(maxResultsEl.value) || 100;
+        const res = searchCorpus(corpus, {
+          query: searchInput.value,
+          caseSensitive: caseSensitiveEl.checked,
+          useRegex: useRegexEl.checked,
+          maxResults,
+          selectedOrgs
+        });
+
+        if (res.error) {
+          regexErrorEl.textContent = res.error;
+          regexErrorEl.classList.add("visible");
+          statusTextEl.textContent = "查詢條件有誤，請修正正則表達式";
+          resultsEl.innerHTML = "";
+          return;
+        }
+
+        regexErrorEl.textContent = "";
+        regexErrorEl.classList.remove("visible");
+
+        if (selectedOrgs.size === 0) {
+          statusTextEl.textContent = "未勾選任何機構來源（請至少勾選一個來源）";
+          resultsEl.innerHTML = '<div class="empty-state">請至少勾選一個機構來源以檢視語料。</div>';
+          return;
+        }
+
+        const shown = res.items.length;
+        statusTextEl.textContent =
+          res.totalMatched > shown
+            ? `顯示前 ${shown} 筆（共符合 ${res.totalMatched} 筆，上限 ${maxResults} 筆）`
+            : `共符合 ${res.totalMatched} 筆（顯示 ${shown} 筆）`;
+
+        if (shown === 0) {
+          resultsEl.innerHTML = '<div class="empty-state">查無符合條件的語料句子，請嘗試其他關鍵字或關閉區分大小寫。</div>';
+          return;
+        }
+
+        resultsEl.innerHTML = res.items.map((r) => renderRowHtml(r, res.regex)).join("");
+      }
+
+      function buildOrgFilters(rows) {
+        const counts = new Map();
+        for (const row of rows) {
+          counts.set(row.source_org, (counts.get(row.source_org) || 0) + 1);
+        }
+        for (const [org, count] of counts.entries()) {
+          selectedOrgs.add(org);
+          const label = document.createElement("label");
+          label.className = "org-chip";
+          const cb = document.createElement("input");
+          cb.type = "checkbox";
+          cb.checked = true;
+          cb.value = org;
+          cb.addEventListener("change", () => {
+            if (cb.checked) selectedOrgs.add(org);
+            else selectedOrgs.delete(org);
+            render();
+          });
+          const text = document.createElement("span");
+          text.textContent = `${org} (${count})`;
+          label.appendChild(cb);
+          label.appendChild(text);
+          orgFiltersEl.appendChild(label);
+        }
+        corpusSummaryEl.textContent = `語料庫總計 ${rows.length} 句`;
+      }
+
+      fetch("./corpus.json")
+        .then((resp) => {
+          if (!resp.ok) throw new Error("HTTP " + resp.status);
+          return resp.json();
+        })
+        .then((data) => {
+          corpus = Array.isArray(data) ? data : [];
+          buildOrgFilters(corpus);
+          render();
+        })
+        .catch((err) => {
+          statusTextEl.textContent = "載入 corpus.json 失敗：" + err.message;
+          resultsEl.innerHTML =
+            '<div class="empty-state">無法載入語料檔（若為本機直接雙擊 HTML，請改用 GitHub Pages 或本機 HTTP Server 開啟）。</div>';
+        });
+
+      searchInput.addEventListener("input", render);
+      caseSensitiveEl.addEventListener("change", render);
+      useRegexEl.addEventListener("change", render);
+      maxResultsEl.addEventListener("change", render);
+    })();
+  </script>
+</body>
+</html>

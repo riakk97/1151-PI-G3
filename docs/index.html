@@ -6,22 +6,33 @@
   <title>全社會防衛韌性：戰略術語雙軌語料庫</title>
   <style>
     :root {
-      --bg: #f8f6f2;
+      --bg: #f8fafd;
       --surface: #ffffff;
-      --surface-alt: #f2eee8;
-      --ink: #1f2428;
-      --muted: #5f666d;
-      --border: #ddd5cb;
-      --accent: #24475e;
-      --accent-soft: #e6eff5;
-      --warn: #8c3b43;
-      --warn-soft: #f9eaec;
-      --mark-bg: #ffe58f;
-      --mark-ink: #1f1b10;
-      --radius: 10px;
+      --surface-alt: #edf2fa;
+      --ink: #1f1f1f;
+      --muted: #444746;
+      --border: #e1e3e1;
+      --border-strong: #c4c7c5;
+      --accent: #0b57d0;
+      --accent-hover: #0842a0;
+      --accent-soft: #d3e3fd;
+      --accent-soft-ink: #0842a0;
+      --warn: #b3261e;
+      --warn-soft: #fce8e6;
+      --warn-border: #f2b8b5;
+      --ok-bg: #e6f4ea;
+      --ok-ink: #146c2e;
+      --mark-bg: #fef08a;
+      --mark-ink: #1f1f1f;
+      --radius: 16px;
+      --shadow-card: 0 1px 2px rgba(60, 64, 67, 0.08), 0 1px 3px 1px rgba(60, 64, 67, 0.04);
     }
 
     * { box-sizing: border-box; }
+
+    input[type="checkbox"] {
+      accent-color: var(--accent);
+    }
 
     body {
       margin: 0;
@@ -63,7 +74,7 @@
       border-radius: var(--radius);
       padding: 16px;
       margin-bottom: 16px;
-      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03);
+      box-shadow: var(--shadow-card);
     }
 
     .search-row {
@@ -76,18 +87,20 @@
     .search-input {
       flex: 1 1 280px;
       min-width: 0;
-      padding: 11px 14px;
+      padding: 11px 16px;
       font-size: 1rem;
-      border: 1.5px solid var(--border);
-      border-radius: 8px;
-      background: #fff;
+      border: 1.5px solid transparent;
+      border-radius: 24px;
+      background: var(--surface-alt);
       color: var(--ink);
       outline: none;
-      transition: border-color 0.15s;
+      transition: background 0.15s, border-color 0.15s, box-shadow 0.15s;
     }
 
     .search-input:focus {
+      background: #ffffff;
       border-color: var(--accent);
+      box-shadow: 0 1px 4px rgba(11, 87, 208, 0.16);
     }
 
     .controls-row {
@@ -97,7 +110,7 @@
       align-items: center;
       margin-top: 12px;
       padding-top: 12px;
-      border-top: 1px dashed var(--border);
+      border-top: 1px solid var(--border);
       font-size: 0.9rem;
     }
 
@@ -123,12 +136,17 @@
     }
 
     select {
-      padding: 5px 8px;
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      background: #fff;
+      padding: 5px 12px;
+      border: 1px solid var(--border-strong);
+      border-radius: 999px;
+      background: #ffffff;
       color: var(--ink);
       font-size: 0.88rem;
+    }
+
+    select:focus {
+      outline: none;
+      border-color: var(--accent);
     }
 
     .org-chip {
@@ -137,11 +155,24 @@
       gap: 5px;
       padding: 4px 10px;
       border-radius: 999px;
-      background: var(--surface-alt);
-      border: 1px solid var(--border);
+      background: #ffffff;
+      border: 1px solid var(--border-strong);
+      color: var(--muted);
       cursor: pointer;
       font-size: 0.85rem;
       user-select: none;
+      transition: background 0.15s, border-color 0.15s, color 0.15s;
+    }
+
+    .org-chip:hover {
+      background: var(--surface-alt);
+    }
+
+    .org-chip:has(input:checked) {
+      background: var(--accent-soft);
+      border-color: var(--accent-soft);
+      color: var(--accent-soft-ink);
+      font-weight: 500;
     }
 
     .status-bar {
@@ -163,7 +194,7 @@
       background: var(--warn-soft);
       color: var(--warn);
       font-size: 0.88rem;
-      border: 1px solid #e7c1c5;
+      border: 1px solid var(--warn-border);
     }
 
     .error-banner.visible {
@@ -181,6 +212,13 @@
       border: 1px solid var(--border);
       border-radius: var(--radius);
       padding: 14px 16px;
+      box-shadow: 0 1px 2px rgba(60, 64, 67, 0.04);
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+
+    .card:hover {
+      border-color: #c2d7fa;
+      box-shadow: var(--shadow-card);
     }
 
     .card-meta {
@@ -202,7 +240,7 @@
 
     .badge-org {
       background: var(--accent-soft);
-      color: var(--accent);
+      color: var(--accent-soft-ink);
     }
 
     .badge-type {
@@ -211,8 +249,8 @@
     }
 
     .badge-cos {
-      background: #edf5ef;
-      color: #255d38;
+      background: var(--ok-bg);
+      color: var(--ok-ink);
     }
 
     .badge-cos.warn {
@@ -229,6 +267,7 @@
     }
 
     .doc-link:hover {
+      color: var(--accent-hover);
       text-decoration: underline;
     }
 

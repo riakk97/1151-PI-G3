@@ -10,3 +10,6 @@ __pycache__/
 .DS_Store
 .ipynb_checkpoints/
 *.log
+
+# Internal collaboration tracker (synced to Google Drive only)
+SOURCES.md

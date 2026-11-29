@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Automated 5-point acceptance verification for the MVP corpus and static UI."""
+"""Automated 5-point acceptance verification for the corpus and static UI."""
 
 from __future__ import annotations
 
@@ -16,10 +16,8 @@ from typing import Any
 import polars as pl
 
 ROOT = Path(__file__).resolve().parent.parent
-RAW_MOFA = ROOT / "data" / "raw" / "TW-MOFA.json"
-RAW_NATO = ROOT / "data" / "raw" / "NATO.json"
-MOSES_EN = ROOT / "data" / "moses" / "TW-MOFA.en.txt"
-MOSES_ZH = ROOT / "data" / "moses" / "TW-MOFA.zh.txt"
+RAW_DIR = ROOT / "data" / "raw"
+MOSES_DIR = ROOT / "data" / "moses"
 CORPUS_JSON = ROOT / "docs" / "corpus.json"
 CORPUS_PARQUET = ROOT / "data" / "processed" / "corpus.parquet"
 INDEX_HTML = ROOT / "docs" / "index.html"
@@ -107,11 +105,24 @@ console.log(JSON.stringify({{ caseResults, capChecks, xssSafe, monoOk }}));
 def main() -> None:
     corpus_json: list[dict[str, Any]] = json.loads(CORPUS_JSON.read_text(encoding="utf-8"))
     df = pl.read_parquet(CORPUS_PARQUET)
-    raw_mofa = json.loads(RAW_MOFA.read_text(encoding="utf-8"))
-    raw_nato = json.loads(RAW_NATO.read_text(encoding="utf-8"))
     html_text = INDEX_HTML.read_text(encoding="utf-8")
     js_core = extract_html_js_core(html_text)
     node_res = run_node_js_checks(js_core)
+
+    raw_files = sorted(RAW_DIR.glob("*.json"))
+    bilingual_sources: list[tuple[Path, str, list[dict[str, Any]]]] = []
+    mono_sources: list[tuple[Path, str, list[dict[str, Any]]]] = []
+    raw_doc_counts: dict[str, int] = {}
+
+    for rf in raw_files:
+        articles = json.loads(rf.read_text(encoding="utf-8"))
+        org = str(articles[0].get("source_org") or rf.stem).strip() if articles else rf.stem
+        raw_doc_counts[rf.stem] = len(articles)
+        is_bilingual = any(bool((a.get("text_zh") or "").strip()) for a in articles)
+        if is_bilingual:
+            bilingual_sources.append((rf, org, articles))
+        else:
+            mono_sources.append((rf, org, articles))
 
     results: list[tuple[str, bool, str]] = []
 
@@ -159,8 +170,9 @@ def main() -> None:
     null_zh_json = sum(1 for r in corpus_json if r.get("zh") is None or str(r.get("zh")) in ("None", "null"))
     null_en_json = sum(1 for r in corpus_json if r.get("en") is None or str(r.get("en")) in ("None", "null"))
     null_zh_pq = df.filter(pl.col("zh").is_null() | pl.col("zh").is_in(["None", "null"])).height
-    nato_rows = [r for r in corpus_json if r["source_org"] == "NATO"]
-    nato_zh_ok = len(nato_rows) > 0 and all(r["zh"] == "" and r["cosdist"] is None for r in nato_rows)
+    mono_orgs = {org for _, org, _ in mono_sources}
+    mono_rows = [r for r in corpus_json if r["source_org"] in mono_orgs]
+    mono_zh_ok = len(mono_rows) > 0 and all(r["zh"] == "" and r["cosdist"] is None for r in mono_rows)
     has_escape_fn = all(ch in js_core for ch in ['"&amp;"', '"&lt;"', '"&gt;"', '"&quot;"', '"&#39;"'])
     has_placeholder = "—（單語參照）" in html_text
     node_escape_ok = True if node_res is None else (node_res["xssSafe"] and node_res["monoOk"])
@@ -168,7 +180,7 @@ def main() -> None:
         null_zh_json == 0
         and null_en_json == 0
         and null_zh_pq == 0
-        and nato_zh_ok
+        and mono_zh_ok
         and has_escape_fn
         and has_placeholder
         and node_escape_ok
@@ -177,35 +189,44 @@ def main() -> None:
         (
             "3. HTML 跳脫與單語空值檢查",
             c3_pass,
-            f"null_zh_json={null_zh_json}, null_zh_pq={null_zh_pq}, nato_rows={len(nato_rows)}, nato_zh_ok={nato_zh_ok}, node_xss_mono={node_escape_ok}",
+            f"null_zh_json={null_zh_json}, null_zh_pq={null_zh_pq}, mono_rows={len(mono_rows)}, mono_zh_ok={mono_zh_ok}, node_xss_mono={node_escape_ok}",
         )
     )
 
-    # Check 4: Bilingual purity check
-    mofa_raw_bad = [
-        a["doc_id"]
-        for a in raw_mofa
-        if not a.get("text_en", "").strip()
-        or not a.get("text_zh", "").strip()
-        or compute_en_ratio(a["text_zh"]) >= 0.90
-    ]
-    mofa_sents = [r for r in corpus_json if r["source_org"] == "TW-MOFA"]
-    mofa_sent_bad = [
-        r["doc_id"]
-        for r in mofa_sents
-        if not r["en"].strip() or not r["zh"].strip() or compute_en_ratio(r["zh"]) >= 0.90
-    ]
-    sep_en = MOSES_EN.read_text(encoding="utf-8").splitlines().count("-" * 30)
-    sep_zh = MOSES_ZH.read_text(encoding="utf-8").splitlines().count("-" * 30)
-    moses_ok = (sep_en == sep_zh == len(raw_mofa) - 1)
-    c4_pass = len(raw_mofa) == 50 and len(mofa_raw_bad) == 0 and len(mofa_sent_bad) == 0 and moses_ok and len(mofa_sents) > 0
-    results.append(
-        (
-            "4. 雙語純度檢查",
-            c4_pass,
-            f"raw_mofa={len(raw_mofa)}, raw_bad={len(mofa_raw_bad)}, mofa_sents={len(mofa_sents)}, sent_bad={len(mofa_sent_bad)}, moses_seps=({sep_en},{sep_zh})",
+    # Check 4: Bilingual purity check across all bilingual sources
+    c4_pass = len(bilingual_sources) > 0
+    bilingual_notes: list[str] = []
+    for rf, org, articles in bilingual_sources:
+        raw_bad = [
+            a["doc_id"]
+            for a in articles
+            if not a.get("text_en", "").strip()
+            or not a.get("text_zh", "").strip()
+            or compute_en_ratio(a["text_zh"]) >= 0.90
+        ]
+        org_doc_ids = {a["doc_id"] for a in articles}
+        org_sents = [r for r in corpus_json if r["doc_id"] in org_doc_ids]
+        sent_bad = [
+            r["doc_id"]
+            for r in org_sents
+            if not r["en"].strip() or not r["zh"].strip() or compute_en_ratio(r["zh"]) >= 0.90
+        ]
+        moses_en = MOSES_DIR / f"{rf.stem}.en.txt"
+        moses_zh = MOSES_DIR / f"{rf.stem}.zh.txt"
+        if moses_en.exists() and moses_zh.exists():
+            sep_en = moses_en.read_text(encoding="utf-8").splitlines().count("-" * 30)
+            sep_zh = moses_zh.read_text(encoding="utf-8").splitlines().count("-" * 30)
+            moses_ok = sep_en == sep_zh == max(0, len(articles) - 1)
+        else:
+            sep_en = sep_zh = -1
+            moses_ok = False
+        src_ok = len(articles) > 0 and len(raw_bad) == 0 and len(sent_bad) == 0 and moses_ok and len(org_sents) > 0
+        if not src_ok:
+            c4_pass = False
+        bilingual_notes.append(
+            f"{rf.stem}(docs={len(articles)}, raw_bad={len(raw_bad)}, sents={len(org_sents)}, sent_bad={len(sent_bad)}, moses=({sep_en},{sep_zh}))"
         )
-    )
+    results.append(("4. 雙語純度檢查", c4_pass, " | ".join(bilingual_notes)))
 
     # Check 5: Label completeness check
     date_re = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -237,7 +258,7 @@ def main() -> None:
     )
 
     # Print report
-    print("=== MVP 驗收測試結果 ===")
+    print("=== 語料庫自動化驗收測試結果 ===")
     all_pass = True
     for name, ok, detail in results:
         status = "PASS" if ok else "FAIL"
@@ -246,26 +267,29 @@ def main() -> None:
         print(f"[{status}] {name}: {detail}")
 
     org_counts = Counter(r["source_org"] for r in corpus_json)
-    mofa_cos = [r["cosdist"] for r in mofa_sents if r["cosdist"] is not None]
     print("\n=== 統計摘要 ===")
     print(f"總句數: {len(corpus_json)} (Parquet shape: {df.shape})")
-    print(f"機構分布: {dict(org_counts)}")
-    print(f"原始文章數: TW-MOFA={len(raw_mofa)}, NATO={len(raw_nato)}")
-    if mofa_cos:
-        print(
-            f"TW-MOFA cosdist: mean={statistics.mean(mofa_cos):.4f}, "
-            f"median={statistics.median(mofa_cos):.4f}, "
-            f"min={min(mofa_cos):.4f}, max={max(mofa_cos):.4f}, "
-            f">0.35={sum(1 for c in mofa_cos if c > 0.35)}"
-        )
+    print(f"機構句數分布: {dict(org_counts)}")
+    print(f"原始文章數: {raw_doc_counts}")
+    for _, org, _ in bilingual_sources:
+        org_cos = [r["cosdist"] for r in corpus_json if r["source_org"] == org and r["cosdist"] is not None]
+        if org_cos:
+            print(
+                f"{org} cosdist: mean={statistics.mean(org_cos):.4f}, "
+                f"median={statistics.median(org_cos):.4f}, "
+                f"min={min(org_cos):.4f}, max={max(org_cos):.4f}, "
+                f">0.35={sum(1 for c in org_cos if c > 0.35)}"
+            )
 
-    print("\n=== 抽樣範例（TW-MOFA 雙語 x2 + NATO 單語 x2）===")
-    for sample in mofa_sents[:2]:
-        print(f"[TW-MOFA] {sample['doc_id']} (cosdist={sample['cosdist']})")
-        print(f"  EN: {sample['en']}")
-        print(f"  ZH: {sample['zh']}")
-    for sample in nato_rows[:2]:
-        print(f"[NATO] {sample['doc_id']} (zh={repr(sample['zh'])}, cosdist={sample['cosdist']})")
+    print("\n=== 抽樣範例（各來源 x2）===")
+    for _, org, _ in bilingual_sources:
+        org_rows = [r for r in corpus_json if r["source_org"] == org]
+        for sample in org_rows[:2]:
+            print(f"[{org}] {sample['doc_id']} (cosdist={sample['cosdist']})")
+            print(f"  EN: {sample['en']}")
+            print(f"  ZH: {sample['zh']}")
+    for sample in mono_rows[:2]:
+        print(f"[{sample['source_org']}] {sample['doc_id']} (zh={repr(sample['zh'])}, cosdist={sample['cosdist']})")
         print(f"  EN: {sample['en']}")
 
     if not all_pass:

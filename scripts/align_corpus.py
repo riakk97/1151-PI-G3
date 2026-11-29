@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Export Moses format, align TW-MOFA with LaBSE (MPS), and split NATO sentences."""
+"""Auto-scan data/raw/*.json: export Moses + align bilingual sources with LaBSE (MPS), and split monolingual sources."""
 
 from __future__ import annotations
 
+import argparse
 import json
 import re
 import statistics
@@ -16,12 +17,9 @@ from sentence_splitter import SentenceSplitter
 from sentence_transformers import SentenceTransformer
 
 ROOT = Path(__file__).resolve().parent.parent
-RAW_MOFA = ROOT / "data" / "raw" / "TW-MOFA.json"
-RAW_NATO = ROOT / "data" / "raw" / "NATO.json"
-MOSES_EN = ROOT / "data" / "moses" / "TW-MOFA.en.txt"
-MOSES_ZH = ROOT / "data" / "moses" / "TW-MOFA.zh.txt"
-ALIGNED_MOFA = ROOT / "data" / "aligned" / "TW-MOFA.aligned.json"
-ALIGNED_NATO = ROOT / "data" / "aligned" / "NATO.aligned.json"
+RAW_DIR = ROOT / "data" / "raw"
+MOSES_DIR = ROOT / "data" / "moses"
+ALIGNED_DIR = ROOT / "data" / "aligned"
 
 MOSES_SEP = "-" * 30
 BEAD_TYPES = [
@@ -163,8 +161,18 @@ def bertalign_dp_article(
     return aligned, {"skipped_en": skipped_en, "skipped_zh": skipped_zh}
 
 
-def export_moses_and_align_mofa(model: SentenceTransformer, en_splitter: SentenceSplitter) -> dict[str, Any]:
-    articles = json.loads(RAW_MOFA.read_text(encoding="utf-8"))
+def export_moses_and_align_bilingual(
+    raw_path: Path,
+    articles: list[dict[str, Any]],
+    model: SentenceTransformer,
+    en_splitter: SentenceSplitter,
+) -> dict[str, Any]:
+    """Export Moses files and run article-by-article LaBSE DP alignment for a bilingual source."""
+    stem = raw_path.stem
+    moses_en = MOSES_DIR / f"{stem}.en.txt"
+    moses_zh = MOSES_DIR / f"{stem}.zh.txt"
+    aligned_out = ALIGNED_DIR / f"{stem}.aligned.json"
+
     valid_articles: list[dict[str, Any]] = []
     moses_skipped = 0
 
@@ -176,12 +184,12 @@ def export_moses_and_align_mofa(model: SentenceTransformer, en_splitter: Sentenc
             continue
         valid_articles.append(art)
 
-    MOSES_EN.parent.mkdir(parents=True, exist_ok=True)
-    MOSES_EN.write_text(
+    MOSES_DIR.mkdir(parents=True, exist_ok=True)
+    moses_en.write_text(
         f"\n{MOSES_SEP}\n".join(a["text_en"].strip() for a in valid_articles) + "\n",
         encoding="utf-8",
     )
-    MOSES_ZH.write_text(
+    moses_zh.write_text(
         f"\n{MOSES_SEP}\n".join(a["text_zh"].strip() for a in valid_articles) + "\n",
         encoding="utf-8",
     )
@@ -222,10 +230,11 @@ def export_moses_and_align_mofa(model: SentenceTransformer, en_splitter: Sentenc
                 }
             )
 
-    ALIGNED_MOFA.parent.mkdir(parents=True, exist_ok=True)
-    ALIGNED_MOFA.write_text(json.dumps(aligned_rows, ensure_ascii=False, indent=2), encoding="utf-8")
+    ALIGNED_DIR.mkdir(parents=True, exist_ok=True)
+    aligned_out.write_text(json.dumps(aligned_rows, ensure_ascii=False, indent=2), encoding="utf-8")
 
     return {
+        "source": stem,
         "articles_total": len(articles),
         "articles_valid": len(valid_articles),
         "moses_skipped": moses_skipped,
@@ -239,8 +248,14 @@ def export_moses_and_align_mofa(model: SentenceTransformer, en_splitter: Sentenc
     }
 
 
-def split_nato(en_splitter: SentenceSplitter) -> dict[str, Any]:
-    articles = json.loads(RAW_NATO.read_text(encoding="utf-8"))
+def split_monolingual(
+    raw_path: Path,
+    articles: list[dict[str, Any]],
+    en_splitter: SentenceSplitter,
+) -> dict[str, Any]:
+    """Split an English-only monolingual source into sentence-level JSON."""
+    stem = raw_path.stem
+    aligned_out = ALIGNED_DIR / f"{stem}.aligned.json"
     rows: list[dict[str, Any]] = []
     for art in articles:
         sents = split_en(art.get("text_en", ""), en_splitter)
@@ -257,30 +272,69 @@ def split_nato(en_splitter: SentenceSplitter) -> dict[str, Any]:
                     "cosdist": None,
                 }
             )
-    ALIGNED_NATO.parent.mkdir(parents=True, exist_ok=True)
-    ALIGNED_NATO.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
-    return {"nato_articles": len(articles), "nato_sentences": len(rows)}
+    ALIGNED_DIR.mkdir(parents=True, exist_ok=True)
+    aligned_out.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {"source": stem, "articles": len(articles), "sentences": len(rows)}
+
+
+def is_up_to_date(raw_path: Path, is_bilingual: bool) -> bool:
+    """Return True when aligned (and Moses for bilingual) outputs are newer than raw_path."""
+    stem = raw_path.stem
+    raw_mtime = raw_path.stat().st_mtime
+    targets = [ALIGNED_DIR / f"{stem}.aligned.json"]
+    if is_bilingual:
+        targets.extend([MOSES_DIR / f"{stem}.en.txt", MOSES_DIR / f"{stem}.zh.txt"])
+    return all(t.exists() and t.stat().st_mtime >= raw_mtime for t in targets)
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Align bilingual and split monolingual raw corpus files.")
+    parser.add_argument("--force", action="store_true", help="Re-align all raw sources even if outputs are up to date.")
+    args = parser.parse_args()
+
     t0 = time.time()
-    device = "mps" if torch.backends.mps.is_available() else "cpu"
-    print(f"Loading local LaBSE model once on device={device}...", flush=True)
-    t_load = time.time()
-    model = SentenceTransformer("sentence-transformers/LaBSE", device=device, local_files_only=True)
-    print(f"LaBSE loaded in {time.time() - t_load:.2f}s", flush=True)
+    raw_files = sorted(RAW_DIR.glob("*.json"))
+    if not raw_files:
+        raise RuntimeError(f"No *.json files found in {RAW_DIR}")
+
+    pending_bilingual: list[tuple[Path, list[dict[str, Any]]]] = []
+    pending_mono: list[tuple[Path, list[dict[str, Any]]]] = []
+
+    for rf in raw_files:
+        articles = json.loads(rf.read_text(encoding="utf-8"))
+        is_bilingual = any(bool((a.get("text_zh") or "").strip()) for a in articles)
+        if not args.force and is_up_to_date(rf, is_bilingual):
+            print(f"[SKIP] {rf.name} already up to date.", flush=True)
+            continue
+        if is_bilingual:
+            pending_bilingual.append((rf, articles))
+        else:
+            pending_mono.append((rf, articles))
+
+    if not pending_bilingual and not pending_mono:
+        print("All sources are already aligned and up to date.", flush=True)
+        return
 
     en_splitter = SentenceSplitter(language="en")
 
-    t_mofa = time.time()
-    mofa_stats = export_moses_and_align_mofa(model, en_splitter)
-    print(f"TW-MOFA Moses + alignment finished in {time.time() - t_mofa:.2f}s:", mofa_stats, flush=True)
+    if pending_bilingual:
+        device = "mps" if torch.backends.mps.is_available() else "cpu"
+        print(f"Loading local LaBSE model once on device={device}...", flush=True)
+        t_load = time.time()
+        model = SentenceTransformer("sentence-transformers/LaBSE", device=device, local_files_only=True)
+        print(f"LaBSE loaded in {time.time() - t_load:.2f}s", flush=True)
 
-    t_nato = time.time()
-    nato_stats = split_nato(en_splitter)
-    print(f"NATO splitting finished in {time.time() - t_nato:.2f}s:", nato_stats, flush=True)
+        for rf, articles in pending_bilingual:
+            t_src = time.time()
+            stats = export_moses_and_align_bilingual(rf, articles, model, en_splitter)
+            print(f"{rf.stem} Moses + alignment finished in {time.time() - t_src:.2f}s:", stats, flush=True)
 
-    print(f"Total Task 3 time: {time.time() - t0:.2f}s", flush=True)
+    for rf, articles in pending_mono:
+        t_src = time.time()
+        stats = split_monolingual(rf, articles, en_splitter)
+        print(f"{rf.stem} splitting finished in {time.time() - t_src:.2f}s:", stats, flush=True)
+
+    print(f"Total alignment time: {time.time() - t0:.2f}s", flush=True)
 
 
 if __name__ == "__main__":

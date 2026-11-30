@@ -50,8 +50,16 @@
       padding: 20px 16px 48px;
     }
 
+    .header-container {
+      padding: 20px 16px 6px;
+    }
+
+    .main-container {
+      padding: 10px 16px 48px;
+    }
+
     header {
-      margin-bottom: 18px;
+      margin-bottom: 6px;
       padding-bottom: 14px;
       border-bottom: 1px solid var(--border);
     }
@@ -69,6 +77,28 @@
       font-size: 0.92rem;
     }
 
+    .search-sticky {
+      position: sticky;
+      top: 0;
+      z-index: 100;
+      background: rgba(248, 250, 253, 0.92);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border-bottom: 1px solid transparent;
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+
+    .search-sticky.is-stuck {
+      border-bottom-color: var(--border);
+      box-shadow: 0 2px 10px rgba(60, 64, 67, 0.08);
+    }
+
+    .search-sticky-inner {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 10px 16px;
+    }
+
     .panel {
       background: var(--surface);
       border: 1px solid var(--border);
@@ -76,6 +106,10 @@
       padding: 16px;
       margin-bottom: 16px;
       box-shadow: var(--shadow-card);
+    }
+
+    .controls-panel {
+      padding: 14px 16px;
     }
 
     .search-row {
@@ -90,9 +124,9 @@
       min-width: 0;
       padding: 11px 16px;
       font-size: 1rem;
-      border: 1.5px solid transparent;
+      border: 1.5px solid var(--border-strong);
       border-radius: 24px;
-      background: var(--surface-alt);
+      background: #ffffff;
       color: var(--ink);
       outline: none;
       transition: background 0.15s, border-color 0.15s, box-shadow 0.15s;
@@ -101,7 +135,7 @@
     .search-input:focus {
       background: #ffffff;
       border-color: var(--accent);
-      box-shadow: 0 1px 4px rgba(11, 87, 208, 0.16);
+      box-shadow: 0 1px 6px rgba(11, 87, 208, 0.18);
     }
 
     .controls-row {
@@ -109,9 +143,6 @@
       flex-wrap: wrap;
       gap: 12px 18px;
       align-items: center;
-      margin-top: 12px;
-      padding-top: 12px;
-      border-top: 1px solid var(--border);
       font-size: 0.9rem;
     }
 
@@ -345,13 +376,15 @@
   </style>
 </head>
 <body>
-  <div class="container">
+  <div class="container header-container">
     <header>
       <h1>全社會防衛韌性：戰略術語雙軌語料庫</h1>
-      <p class="subtitle">雙語對齊（台灣官方新聞稿）＋ 盟友政策文件單語參照（NATO）｜靜態前端即時檢索</p>
+      <p class="subtitle">雙語對齊（外交部、總統府、國防部）＋ 盟友英文單語參照（NATO、US-INDOPACOM）｜靜態前端即時檢索</p>
     </header>
+  </div>
 
-    <section class="panel" aria-label="搜尋控制面板">
+  <div class="search-sticky" id="searchSticky" role="search" aria-label="搜尋欄位">
+    <div class="search-sticky-inner">
       <div class="search-row">
         <input
           id="searchInput"
@@ -361,7 +394,12 @@
           autocomplete="off"
         />
       </div>
+      <div id="regexError" class="error-banner" role="alert"></div>
+    </div>
+  </div>
 
+  <div class="container main-container">
+    <section class="panel controls-panel" aria-label="篩選條件">
       <div class="controls-row">
         <div class="control-group">
           <span class="group-label">比對選項：</span>
@@ -389,8 +427,6 @@
           <span class="group-label">機構來源：</span>
         </div>
       </div>
-
-      <div id="regexError" class="error-banner" role="alert"></div>
     </section>
 
     <div class="status-bar">
@@ -555,7 +591,9 @@
       let corpus = [];
       const selectedOrgs = new Set();
 
+      const searchSticky = document.getElementById("searchSticky");
       const searchInput = document.getElementById("searchInput");
+      const controlsPanel = document.querySelector(".controls-panel");
       const caseSensitiveEl = document.getElementById("caseSensitive");
       const useRegexEl = document.getElementById("useRegex");
       const maxResultsEl = document.getElementById("maxResults");
@@ -564,6 +602,23 @@
       const statusTextEl = document.getElementById("statusText");
       const corpusSummaryEl = document.getElementById("corpusSummary");
       const resultsEl = document.getElementById("results");
+
+      function updateStickyState() {
+        if (!searchSticky) return;
+        const stuck = searchSticky.getBoundingClientRect().top <= 1 && window.scrollY > 0;
+        searchSticky.classList.toggle("is-stuck", stuck);
+      }
+
+      function scrollToResultsTopIfNeeded() {
+        if (!searchSticky || !statusTextEl) return;
+        const stickyHeight = searchSticky.getBoundingClientRect().height;
+        const anchorEl = controlsPanel || statusTextEl;
+        const anchorBottom = anchorEl.getBoundingClientRect().bottom;
+        if (anchorBottom < stickyHeight) {
+          const targetTop = statusTextEl.getBoundingClientRect().top + window.scrollY - stickyHeight - 10;
+          window.scrollTo({ top: Math.max(0, targetTop), behavior: "auto" });
+        }
+      }
 
       function render() {
         const maxResults = Number(maxResultsEl.value) || 100;
@@ -649,7 +704,13 @@
             '<div class="empty-state">無法載入語料檔（若為本機直接雙擊 HTML，請改用 GitHub Pages 或本機 HTTP Server 開啟）。</div>';
         });
 
-      searchInput.addEventListener("input", render);
+      window.addEventListener("scroll", updateStickyState, { passive: true });
+      updateStickyState();
+
+      searchInput.addEventListener("input", () => {
+        render();
+        scrollToResultsTopIfNeeded();
+      });
       caseSensitiveEl.addEventListener("change", render);
       useRegexEl.addEventListener("change", render);
       maxResultsEl.addEventListener("change", render);

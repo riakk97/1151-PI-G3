@@ -333,6 +333,22 @@
       line-height: 1.65;
     }
 
+    .zh-token {
+      display: inline-block;
+      padding: 0 4px;
+      margin: 1px 2px;
+      border-radius: 4px;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+    }
+
+    .zh-token.hit {
+      background: var(--mark-bg);
+      color: var(--mark-ink);
+      border-color: #eab308;
+      font-weight: 600;
+    }
+
     .mono-placeholder {
       color: var(--muted);
       font-style: italic;
@@ -379,7 +395,7 @@
   <div class="container header-container">
     <header>
       <h1>全社會防衛韌性：戰略術語雙軌語料庫</h1>
-      <p class="subtitle">雙語對齊（外交部、總統府、國防部）＋ 盟友英文單語參照（NATO、US-INDOPACOM）｜靜態前端即時檢索</p>
+      <p class="subtitle">雙語對齊（外交部、總統府、國防部）＋ 盟友英文單語參照（NATO、US-INDOPACOM）｜靜態前端即時檢索（CKIP 詞義斷詞）</p>
     </header>
   </div>
 
@@ -390,7 +406,7 @@
           id="searchInput"
           class="search-input"
           type="search"
-          placeholder="輸入英文或繁體中文關鍵字（例：resilience、供應鏈、deterrence）..."
+          placeholder="輸入英文或繁體中文關鍵字（例：resilience、全社會防衛韌性、供應鏈、deterrence）..."
           autocomplete="off"
         />
       </div>
@@ -403,6 +419,14 @@
       <div class="controls-row">
         <div class="control-group">
           <span class="group-label">比對選項：</span>
+          <label class="toggle" title="僅比對完全相等的單一 CKIP 詞彙（勾選時，搜「防衛」不會出現「全社會防衛韌性」）">
+            <input type="checkbox" id="zhWordMatch" />
+            <span>僅限獨立整詞（CKIP）</span>
+          </label>
+          <label class="toggle" title="將中文句子依 CKIP 詞義分段顯示">
+            <input type="checkbox" id="showSegments" />
+            <span>顯示斷詞分段</span>
+          </label>
           <label class="toggle">
             <input type="checkbox" id="caseSensitive" />
             <span>區分大小寫</span>
@@ -467,22 +491,73 @@
 
     function buildMatcher(query, caseSensitive, useRegex) {
       const q = (query || "").trim();
-      if (!q) return { regex: null, error: null };
+      if (!q) return { regex: null, rawQuery: "", error: null };
       const flags = caseSensitive ? "g" : "gi";
       try {
         const pattern = useRegex ? q : escapeRegExp(q);
-        return { regex: new RegExp(pattern, flags), error: null };
+        return { regex: new RegExp(pattern, flags), rawQuery: q, error: null };
       } catch (err) {
-        return { regex: null, error: "正則表達式語法錯誤：" + err.message };
+        return { regex: null, rawQuery: q, error: "正則表達式語法錯誤：" + err.message };
       }
     }
 
-    function matchesRow(row, regex) {
+    function matchTokenExact(token, rawQuery, regex, caseSensitive, useRegex) {
+      if (!rawQuery) return false;
+      if (useRegex && regex) {
+        const fullRe = new RegExp("^(?:" + regex.source + ")$", caseSensitive ? "" : "i");
+        return fullRe.test(token);
+      }
+      return caseSensitive ? token === rawQuery : token.toLowerCase() === rawQuery.toLowerCase();
+    }
+
+    function findHitTokenIndices(tokens, regex, opts) {
+      const hits = new Set();
+      if (!regex || !opts || !opts.rawQuery) return hits;
+      const rawQuery = opts.rawQuery;
+      const caseSensitive = Boolean(opts.caseSensitive);
+      const useRegex = Boolean(opts.useRegex);
+      const queryTokens = rawQuery.split(/\s+/).filter(Boolean);
+
+      if (!useRegex && queryTokens.length > 1) {
+        for (let i = 0; i <= tokens.length - queryTokens.length; i++) {
+          let allOk = true;
+          for (let j = 0; j < queryTokens.length; j++) {
+            if (!matchTokenExact(tokens[i + j], queryTokens[j], null, caseSensitive, false)) {
+              allOk = false;
+              break;
+            }
+          }
+          if (allOk) {
+            for (let j = 0; j < queryTokens.length; j++) {
+              hits.add(i + j);
+            }
+          }
+        }
+        return hits;
+      }
+
+      for (let i = 0; i < tokens.length; i++) {
+        if (matchTokenExact(tokens[i], rawQuery, regex, caseSensitive, useRegex)) {
+          hits.add(i);
+        }
+      }
+      return hits;
+    }
+
+    function matchesRow(row, regex, opts) {
       if (!regex) return true;
       const en = typeof row.en === "string" ? row.en : "";
       const zh = typeof row.zh === "string" ? row.zh : "";
+      const zhSeg = typeof row.zh_seg === "string" ? row.zh_seg : "";
+
       regex.lastIndex = 0;
       if (regex.test(en)) return true;
+
+      if (opts && opts.zhWordMatch && zhSeg) {
+        const tokens = zhSeg.split(/\s+/).filter(Boolean);
+        return findHitTokenIndices(tokens, regex, opts).size > 0;
+      }
+
       regex.lastIndex = 0;
       return regex.test(zh);
     }
@@ -490,21 +565,26 @@
     function searchCorpus(rows, options) {
       const selectedOrgs = options.selectedOrgs || new Set();
       const maxResults = Math.max(1, Number(options.maxResults) || 100);
-      const { regex, error } = buildMatcher(
+      const caseSensitive = Boolean(options.caseSensitive);
+      const useRegex = Boolean(options.useRegex);
+      const zhWordMatch = Boolean(options.zhWordMatch);
+
+      const { regex, rawQuery, error } = buildMatcher(
         options.query || "",
-        Boolean(options.caseSensitive),
-        Boolean(options.useRegex)
+        caseSensitive,
+        useRegex
       );
       if (error) {
-        return { totalMatched: 0, items: [], regex: null, error };
+        return { totalMatched: 0, items: [], regex: null, rawQuery: "", error };
       }
+      const matchOpts = { zhWordMatch, rawQuery, caseSensitive, useRegex };
       const filtered = [];
       for (let i = 0; i < rows.length; i++) {
         const row = rows[i];
         if (selectedOrgs.size > 0 && !selectedOrgs.has(row.source_org)) {
           continue;
         }
-        if (matchesRow(row, regex)) {
+        if (matchesRow(row, regex, matchOpts)) {
           filtered.push(row);
         }
       }
@@ -512,6 +592,7 @@
         totalMatched: filtered.length,
         items: filtered.slice(0, maxResults),
         regex,
+        rawQuery,
         error: null
       };
     }
@@ -546,15 +627,79 @@
       return out;
     }
 
-    function renderZhHtml(row, regex) {
+    function renderZhAlignedTokens(zh, tokens, hitIndices) {
+      let cursor = 0;
+      let out = "";
+      for (let i = 0; i < tokens.length; i++) {
+        const tok = tokens[i];
+        const wsStart = cursor;
+        while (cursor < zh.length && /\s/.test(zh[cursor])) {
+          cursor++;
+        }
+        if (cursor > wsStart) {
+          out += escapeHtml(zh.slice(wsStart, cursor));
+        }
+        if (!zh.startsWith(tok, cursor)) {
+          return null;
+        }
+        const escapedTok = escapeHtml(zh.slice(cursor, cursor + tok.length));
+        out += hitIndices.has(i) ? "<mark>" + escapedTok + "</mark>" : escapedTok;
+        cursor += tok.length;
+      }
+      if (cursor < zh.length) {
+        out += escapeHtml(zh.slice(cursor));
+      }
+      return out;
+    }
+
+    function renderZhHtml(row, regex, viewOpts) {
       const zh = typeof row.zh === "string" ? row.zh : "";
+      const zhSeg = typeof row.zh_seg === "string" ? row.zh_seg : "";
       if (!zh) {
         return '<span class="mono-placeholder">' + escapeHtml(MONO_PLACEHOLDER) + "</span>";
       }
+
+      const showSegments = Boolean(viewOpts && viewOpts.showSegments);
+      const zhWordMatch = Boolean(viewOpts && viewOpts.zhWordMatch);
+      const rawQuery = (viewOpts && viewOpts.rawQuery) || "";
+      const caseSensitive = Boolean(viewOpts && viewOpts.caseSensitive);
+      const useRegex = Boolean(viewOpts && viewOpts.useRegex);
+
+      if (showSegments && zhSeg) {
+        const tokens = zhSeg.split(/\s+/).filter(Boolean);
+        const hitIndices = zhWordMatch
+          ? findHitTokenIndices(tokens, regex, { rawQuery, caseSensitive, useRegex })
+          : null;
+        return tokens
+          .map((tok, idx) => {
+            let isHit = false;
+            if (regex && rawQuery) {
+              if (zhWordMatch) {
+                isHit = hitIndices.has(idx);
+              } else {
+                regex.lastIndex = 0;
+                isHit = regex.test(tok);
+              }
+            }
+            const cls = isHit ? "zh-token hit" : "zh-token";
+            return '<span class="' + cls + '">' + escapeHtml(tok) + "</span>";
+          })
+          .join("");
+      }
+
+      if (zhWordMatch && zhSeg && regex && rawQuery) {
+        const tokens = zhSeg.split(/\s+/).filter(Boolean);
+        const hitIndices = findHitTokenIndices(tokens, regex, { rawQuery, caseSensitive, useRegex });
+        const alignedHtml = renderZhAlignedTokens(zh, tokens, hitIndices);
+        if (alignedHtml !== null) {
+          return alignedHtml;
+        }
+      }
+
       return highlightText(zh, regex);
     }
 
-    function renderRowHtml(row, regex) {
+    function renderRowHtml(row, regex, viewOpts) {
       const hasCos = typeof row.cosdist === "number" && Number.isFinite(row.cosdist);
       const cosLabel = hasCos ? "cosdist: " + row.cosdist.toFixed(4) : "cosdist: —";
       const cosClass = hasCos && row.cosdist > 0.35 ? "badge badge-cos warn" : "badge badge-cos";
@@ -578,7 +723,7 @@
             "</div>" +
             '<div class="col-box">' +
               '<div class="col-label">ZH</div>' +
-              '<div class="sent-text">' + renderZhHtml(row, regex) + "</div>" +
+              '<div class="sent-text">' + renderZhHtml(row, regex, viewOpts) + "</div>" +
             "</div>" +
           "</div>" +
         "</article>"
@@ -594,6 +739,8 @@
       const searchSticky = document.getElementById("searchSticky");
       const searchInput = document.getElementById("searchInput");
       const controlsPanel = document.querySelector(".controls-panel");
+      const zhWordMatchEl = document.getElementById("zhWordMatch");
+      const showSegmentsEl = document.getElementById("showSegments");
       const caseSensitiveEl = document.getElementById("caseSensitive");
       const useRegexEl = document.getElementById("useRegex");
       const maxResultsEl = document.getElementById("maxResults");
@@ -622,10 +769,16 @@
 
       function render() {
         const maxResults = Number(maxResultsEl.value) || 100;
+        const zhWordMatch = zhWordMatchEl.checked;
+        const showSegments = showSegmentsEl.checked;
+        const caseSensitive = caseSensitiveEl.checked;
+        const useRegex = useRegexEl.checked;
+
         const res = searchCorpus(corpus, {
           query: searchInput.value,
-          caseSensitive: caseSensitiveEl.checked,
-          useRegex: useRegexEl.checked,
+          zhWordMatch,
+          caseSensitive,
+          useRegex,
           maxResults,
           selectedOrgs
         });
@@ -654,11 +807,18 @@
             : `共符合 ${res.totalMatched} 筆（顯示 ${shown} 筆）`;
 
         if (shown === 0) {
-          resultsEl.innerHTML = '<div class="empty-state">查無符合條件的語料句子，請嘗試其他關鍵字或關閉區分大小寫。</div>';
+          resultsEl.innerHTML = '<div class="empty-state">查無符合條件的語料句子，請嘗試其他關鍵字或調整比對選項。</div>';
           return;
         }
 
-        resultsEl.innerHTML = res.items.map((r) => renderRowHtml(r, res.regex)).join("");
+        const viewOpts = {
+          zhWordMatch,
+          showSegments,
+          rawQuery: res.rawQuery,
+          caseSensitive,
+          useRegex
+        };
+        resultsEl.innerHTML = res.items.map((r) => renderRowHtml(r, res.regex, viewOpts)).join("");
       }
 
       function buildOrgFilters(rows) {
@@ -711,6 +871,8 @@
         render();
         scrollToResultsTopIfNeeded();
       });
+      zhWordMatchEl.addEventListener("change", render);
+      showSegmentsEl.addEventListener("change", render);
       caseSensitiveEl.addEventListener("change", render);
       useRegexEl.addEventListener("change", render);
       maxResultsEl.addEventListener("change", render);

@@ -21,6 +21,19 @@ MOSES_DIR = ROOT / "data" / "moses"
 CORPUS_JSON = ROOT / "docs" / "corpus.json"
 CORPUS_PARQUET = ROOT / "data" / "processed" / "corpus.parquet"
 INDEX_HTML = ROOT / "docs" / "index.html"
+POLICY_TERMS = ROOT / "policy_terms.txt"
+
+EXPECTED_PARQUET_COLUMNS = [
+    "en",
+    "zh",
+    "zh_seg",
+    "doc_id",
+    "source_org",
+    "doc_type",
+    "date",
+    "url",
+    "cosdist",
+]
 
 
 def compute_en_ratio(text: str) -> float:
@@ -31,12 +44,31 @@ def compute_en_ratio(text: str) -> float:
     return ascii_alpha / len(non_ws)
 
 
-def py_search(rows: list[dict[str, Any]], query: str, case_sensitive: bool, max_results: int) -> tuple[int, list[dict[str, Any]]]:
+def py_search(
+    rows: list[dict[str, Any]],
+    query: str,
+    case_sensitive: bool,
+    max_results: int,
+    zh_word_match: bool = False,
+) -> tuple[int, list[dict[str, Any]]]:
+    q = query.strip()
     flags = 0 if case_sensitive else re.IGNORECASE
-    pat = re.compile(re.escape(query.strip()), flags) if query.strip() else None
+    pat = re.compile(re.escape(q), flags) if q else None
     matched = []
     for r in rows:
-        if pat is None or pat.search(r["en"]) or pat.search(r["zh"]):
+        if pat is None:
+            matched.append(r)
+            continue
+        if pat.search(r["en"]):
+            matched.append(r)
+            continue
+        zh_seg = r.get("zh_seg") or ""
+        if zh_word_match and zh_seg:
+            tokens = zh_seg.split()
+            q_cmp = q if case_sensitive else q.lower()
+            if any((tok if case_sensitive else tok.lower()) == q_cmp for tok in tokens):
+                matched.append(r)
+        elif pat.search(r["zh"]):
             matched.append(r)
     return len(matched), matched[:max_results]
 
@@ -166,20 +198,26 @@ def main() -> None:
         c2_pass = False
     results.append(("2. 結果筆數上限嚴格成立", c2_pass, ", ".join(cap_details)))
 
-    # Check 3: HTML escaping & monolingual empty zh check
+    # Check 3: HTML escaping & monolingual empty zh / zh_seg check
     null_zh_json = sum(1 for r in corpus_json if r.get("zh") is None or str(r.get("zh")) in ("None", "null"))
+    null_zh_seg_json = sum(1 for r in corpus_json if r.get("zh_seg") is None or str(r.get("zh_seg")) in ("None", "null"))
     null_en_json = sum(1 for r in corpus_json if r.get("en") is None or str(r.get("en")) in ("None", "null"))
     null_zh_pq = df.filter(pl.col("zh").is_null() | pl.col("zh").is_in(["None", "null"])).height
+    null_zh_seg_pq = df.filter(pl.col("zh_seg").is_null() | pl.col("zh_seg").is_in(["None", "null"])).height
     mono_orgs = {org for _, org, _ in mono_sources}
     mono_rows = [r for r in corpus_json if r["source_org"] in mono_orgs]
-    mono_zh_ok = len(mono_rows) > 0 and all(r["zh"] == "" and r["cosdist"] is None for r in mono_rows)
+    mono_zh_ok = len(mono_rows) > 0 and all(
+        r["zh"] == "" and r.get("zh_seg") == "" and r["cosdist"] is None for r in mono_rows
+    )
     has_escape_fn = all(ch in js_core for ch in ['"&amp;"', '"&lt;"', '"&gt;"', '"&quot;"', '"&#39;"'])
     has_placeholder = "—（單語參照）" in html_text
     node_escape_ok = True if node_res is None else (node_res["xssSafe"] and node_res["monoOk"])
     c3_pass = (
         null_zh_json == 0
+        and null_zh_seg_json == 0
         and null_en_json == 0
         and null_zh_pq == 0
+        and null_zh_seg_pq == 0
         and mono_zh_ok
         and has_escape_fn
         and has_placeholder
@@ -189,7 +227,7 @@ def main() -> None:
         (
             "3. HTML 跳脫與單語空值檢查",
             c3_pass,
-            f"null_zh_json={null_zh_json}, null_zh_pq={null_zh_pq}, mono_rows={len(mono_rows)}, mono_zh_ok={mono_zh_ok}, node_xss_mono={node_escape_ok}",
+            f"null_zh_json={null_zh_json}, null_zh_seg_json={null_zh_seg_json}, null_zh_pq={null_zh_pq}, null_zh_seg_pq={null_zh_seg_pq}, mono_rows={len(mono_rows)}, mono_zh_ok={mono_zh_ok}, node_xss_mono={node_escape_ok}",
         )
     )
 
@@ -257,6 +295,75 @@ def main() -> None:
         )
     )
 
+    # Check 6: CKIP segmentation quality, 233-term glossary, and whole-word search
+    pq_cols_ok = list(df.columns) == EXPECTED_PARQUET_COLUMNS
+    bilingual_rows = [r for r in corpus_json if r["zh"].strip()]
+    seg_nonempty_ok = len(bilingual_rows) == 1764 and all(bool((r.get("zh_seg") or "").strip()) for r in bilingual_rows)
+    mono_seg_empty_ok = len(mono_rows) == 598 and all((r.get("zh_seg") or "") == "" for r in mono_rows)
+
+    zx_residual = sum(1 for r in corpus_json if "ZXTERM" in (r.get("zh_seg") or "") or "ZXTER" in (r.get("zh_seg") or ""))
+    char_mismatches = sum(
+        1
+        for r in corpus_json
+        if re.sub(r"\s+", "", r.get("zh") or "") != re.sub(r"\s+", "", r.get("zh_seg") or "")
+    )
+
+    all_seg_text = "\n".join(r.get("zh_seg") or "" for r in bilingual_rows)
+    glued_bad = [s for s in ["TASTI2026", "Hon.David", "C.Heine"] if s in all_seg_text]
+    spaced_ok = all(s in all_seg_text for s in ["TASTI 2026", "Young Kim", "空警 500"])
+
+    glossary_count = len([l.strip() for l in POLICY_TERMS.read_text(encoding="utf-8").splitlines() if l.strip()]) if POLICY_TERMS.exists() else 0
+    token_vocab = set()
+    for r in bilingual_rows:
+        token_vocab.update((r.get("zh_seg") or "").split())
+    key_terms = [
+        "全社會防衛韌性",
+        "聯合戰備警巡",
+        "岸置飛彈系統",
+        "灰色地帶",
+        "非紅供應鏈",
+        "聯大第2758號決議",
+        "不對稱戰力",
+        "關鍵基礎設施",
+        "國家安全會議",
+        "福爾摩沙俱樂部",
+    ]
+    missing_key_terms = [t for t in key_terms if t not in token_vocab]
+
+    sub_count, _ = py_search(corpus_json, "防衛", False, 10000, zh_word_match=False)
+    word_count, word_items = py_search(corpus_json, "防衛", False, 10000, zh_word_match=True)
+    word_match_exact_ok = (
+        0 < word_count < sub_count
+        and all("防衛" in (r.get("zh_seg") or "").split() or re.search("防衛", r["en"]) for r in word_items)
+    )
+    ui_ckip_ok = all(marker in html_text for marker in ["zhWordMatch", "showSegments", "findHitTokenIndices"])
+
+    c6_pass = (
+        pq_cols_ok
+        and seg_nonempty_ok
+        and mono_seg_empty_ok
+        and zx_residual == 0
+        and char_mismatches == 0
+        and not glued_bad
+        and spaced_ok
+        and glossary_count == 233
+        and not missing_key_terms
+        and word_match_exact_ok
+        and ui_ckip_ok
+    )
+    results.append(
+        (
+            "6. CKIP 斷詞品質與整詞搜尋檢查",
+            c6_pass,
+            (
+                f"cols_ok={pq_cols_ok}, bi={len(bilingual_rows)}, mono={len(mono_rows)}, "
+                f"zx_residual={zx_residual}, char_mismatch={char_mismatches}, "
+                f"glued_bad={glued_bad}, spaced_ok={spaced_ok}, glossary={glossary_count}, "
+                f"missing_terms={missing_key_terms}, 防衛(sub={sub_count}, word={word_count}), ui_ok={ui_ckip_ok}"
+            ),
+        )
+    )
+
     # Print report
     print("=== 語料庫自動化驗收測試結果 ===")
     all_pass = True
@@ -288,6 +395,7 @@ def main() -> None:
             print(f"[{org}] {sample['doc_id']} (cosdist={sample['cosdist']})")
             print(f"  EN: {sample['en']}")
             print(f"  ZH: {sample['zh']}")
+            print(f"  ZH_SEG: {sample.get('zh_seg', '')}")
     for sample in mono_rows[:2]:
         print(f"[{sample['source_org']}] {sample['doc_id']} (zh={repr(sample['zh'])}, cosdist={sample['cosdist']})")
         print(f"  EN: {sample['en']}")

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Merge raw metadata audit + aligned sentence files into corpus.json & corpus.parquet."""
+"""Merge raw metadata audit + aligned sentence files into corpus.json & corpus.parquet with CKIP segmentation."""
 
 from __future__ import annotations
 
@@ -13,6 +13,8 @@ from typing import Any
 
 import polars as pl
 import pyarrow.parquet as pq
+import torch
+from ckip_transformers.nlp import CkipWordSegmenter
 
 ROOT = Path(__file__).resolve().parent.parent
 RAW_DIR = ROOT / "data" / "raw"
@@ -21,9 +23,119 @@ OUT_JSON = ROOT / "docs" / "corpus.json"
 OUT_PARQUET = ROOT / "data" / "processed" / "corpus.parquet"
 SOURCES_MD = ROOT / "SOURCES.md"
 
-REQUIRED_COLUMNS = ["en", "zh", "doc_id", "source_org", "doc_type", "date", "url", "cosdist"]
+GLOSSARY_CANDIDATES = [
+    ROOT / "policy_terms.txt",
+    ROOT / "data" / "policy_terms.txt",
+    ROOT / "data" / "glossary" / "policy_terms.txt",
+]
+
+REQUIRED_COLUMNS = [
+    "en",
+    "zh",
+    "zh_seg",
+    "doc_id",
+    "source_org",
+    "doc_type",
+    "date",
+    "url",
+    "cosdist",
+]
 SUMMARY_START = "<!-- AUTO_SUMMARY_START -->"
 SUMMARY_END = "<!-- AUTO_SUMMARY_END -->"
+
+
+def load_custom_glossary() -> list[str]:
+    """Load policy_terms.txt and sort longest-first for greedy glossary protection."""
+    glossary_path = next((p for p in GLOSSARY_CANDIDATES if p.exists()), None)
+    if glossary_path is None:
+        print("[Warning] policy_terms.txt not found; running CKIP default segmentation only.")
+        return []
+
+    terms_set: set[str] = set()
+    for raw_line in glossary_path.read_text(encoding="utf-8").splitlines():
+        term = raw_line.strip()
+        if len(term) >= 2:
+            terms_set.add(term)
+
+    sorted_terms = sorted(terms_set, key=lambda t: (-len(t), t))
+    print(f"Loaded {len(sorted_terms)} glossary terms from {glossary_path.name}")
+    return sorted_terms
+
+
+def segment_chinese_texts(zh_texts: list[str], glossary_terms: list[str]) -> list[str]:
+    """Segment non-empty Chinese sentences with CKIP BERT while preserving glossary terms intact."""
+    non_empty_indices = [i for i, t in enumerate(zh_texts) if t.strip()]
+    results = [""] * len(zh_texts)
+    if not non_empty_indices:
+        return results
+
+    device = 0 if torch.cuda.is_available() else -1
+    print(
+        f"Initializing CKIP Word Segmenter (device={device}, CUDA={torch.cuda.is_available()})..."
+    )
+    ws_driver = CkipWordSegmenter(model="bert-base", device=device)
+
+    delim_pattern = (
+        re.compile("(" + "|".join(re.escape(t) for t in glossary_terms) + ")")
+        if glossary_terms
+        else None
+    )
+
+    row_pieces: dict[int, list[str]] = {}
+    chunks_to_seg: list[str] = []
+    chunk_refs: list[tuple[int, int]] = []
+
+    for i in non_empty_indices:
+        # Preserve single ASCII/alphanumeric spaces (e.g. "TASTI 2026", "Hon. David Paul")
+        clean_t = re.sub(r"\s+", " ", zh_texts[i]).strip()
+        if delim_pattern:
+            pieces = delim_pattern.split(clean_t)
+        else:
+            pieces = [clean_t]
+        row_pieces[i] = pieces
+        for p_idx, piece in enumerate(pieces):
+            if delim_pattern and p_idx % 2 == 1:
+                continue
+            stripped = piece.strip()
+            if stripped:
+                chunks_to_seg.append(stripped)
+                chunk_refs.append((i, p_idx))
+
+    seg_by_ref: dict[tuple[int, int], list[str]] = {}
+    if chunks_to_seg:
+        ws_output = ws_driver(
+            chunks_to_seg,
+            use_delim=True,
+            batch_size=64,
+            show_progress=True,
+        )
+        for ref, tokens in zip(chunk_refs, ws_output):
+            seg_by_ref[ref] = [tok.strip() for tok in tokens if tok.strip()]
+
+    for i in non_empty_indices:
+        pieces = row_pieces[i]
+        final_tokens: list[str] = []
+        for p_idx, piece in enumerate(pieces):
+            if delim_pattern and p_idx % 2 == 1:
+                if piece:
+                    final_tokens.append(piece)
+            else:
+                toks = seg_by_ref.get((i, p_idx))
+                if toks:
+                    final_tokens.extend(toks)
+        results[i] = " ".join(final_tokens)
+
+    # Self-assertion: every non-empty zh produces non-empty zh_seg and preserves all non-ws chars
+    for orig, seg in zip(zh_texts, results):
+        if orig.strip():
+            assert seg.strip(), f"Empty zh_seg for non-empty zh: {orig[:80]}"
+            assert re.sub(r"\s+", "", orig) == re.sub(r"\s+", "", seg), (
+                f"Char mismatch between zh and zh_seg:\n  zh={orig[:100]}\n  seg={seg[:100]}"
+            )
+        else:
+            assert seg == "", f"Expected empty zh_seg for empty zh, got: {seg[:80]}"
+
+    return results
 
 
 def _is_separator_row(cells: list[str]) -> bool:
@@ -263,6 +375,7 @@ def main() -> None:
                 {
                     "en": en_text,
                     "zh": zh_text,
+                    "zh_seg": "",
                     "doc_id": str(r.get("doc_id") or "").strip(),
                     "source_org": str(r.get("source_org") or "").strip(),
                     "doc_type": str(r.get("doc_type") or "").strip(),
@@ -272,12 +385,18 @@ def main() -> None:
                 }
             )
 
+    glossary_terms = load_custom_glossary()
+    zh_seg_list = segment_chinese_texts([r["zh"] for r in merged_rows], glossary_terms)
+    for row, seg in zip(merged_rows, zh_seg_list):
+        row["zh_seg"] = seg
+
     OUT_JSON.parent.mkdir(parents=True, exist_ok=True)
     OUT_JSON.write_text(json.dumps(merged_rows, ensure_ascii=False, indent=2), encoding="utf-8")
 
     schema = {
         "en": pl.String,
         "zh": pl.String,
+        "zh_seg": pl.String,
         "doc_id": pl.String,
         "source_org": pl.String,
         "doc_type": pl.String,
